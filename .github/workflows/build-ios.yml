@@ -1,0 +1,44 @@
+name: Build MyMaps iPhone app
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Put the OpenRouteService key into the app
+        env:
+          ORS_API_KEY: ${{ secrets.ORS_API_KEY }}
+        run: |
+          if [ -n "$ORS_API_KEY" ]; then
+            sed -i '' "s|__ORS_API_KEY__|$ORS_API_KEY|" MyMaps/Config.swift
+            echo "Key added"
+          else
+            echo "No ORS_API_KEY secret: the key can be pasted in the app instead"
+          fi
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project MyMaps.xcodeproj -scheme MyMaps -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Make the .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MyMaps.app Payload/
+          zip -qr MyMaps.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyMaps-ipa
+          path: MyMaps.ipa
