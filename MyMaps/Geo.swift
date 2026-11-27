@@ -145,7 +145,7 @@ extension Data {
         append(UInt8(truncatingIfNeeded: UInt16(bitPattern: c) >> 8))
     }
     mutating func u16(_ v: Int) {
-        let c = UInt16(clamping: max(0, v))
+        let c = UInt16(clamping: Swift.max(0, v))
         append(UInt8(truncatingIfNeeded: c)); append(UInt8(truncatingIfNeeded: c >> 8))
     }
     mutating func i32(_ v: Int) {
