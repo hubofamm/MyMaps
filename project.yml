@@ -1,0 +1,31 @@
+name: MyMaps
+options:
+  bundleIdPrefix: com.mymaps
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  MyMaps:
+    type: application
+    platform: iOS
+    sources: [MyMaps]
+    info:
+      path: MyMaps/Info.plist
+      properties:
+        CFBundleDisplayName: MyMaps
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [location, bluetooth-central]
+        NSLocationWhenInUseUsageDescription: "MyMaps uses your location to guide you and to show the map on your bike dash."
+        NSLocationAlwaysAndWhenInUseUsageDescription: "MyMaps keeps guiding you while the phone is locked in your pocket."
+        NSBluetoothAlwaysUsageDescription: "MyMaps sends the map and directions to your bike dash over Bluetooth."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mymaps.app
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
