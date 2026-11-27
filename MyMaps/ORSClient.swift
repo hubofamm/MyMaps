@@ -42,12 +42,14 @@ enum ORSError: LocalizedError {
 
 /// Search and routing through openrouteservice.org (free key, OpenStreetMap data).
 enum ORSClient {
-    static let base = "https://api.openrouteservice.org"
+    // api.openrouteservice.org was switched off in Nov 2026; same keys work on api.heigit.org
+    static let routeBase = "https://api.heigit.org/openrouteservice"
+    static let searchBase = "https://api.heigit.org/pelias/v1"
 
     static func search(_ text: String, near: CLLocationCoordinate2D?) async throws -> [Place] {
         let key = Config.orsKey
         guard !key.isEmpty else { throw ORSError.noKey }
-        var comps = URLComponents(string: base + "/geocode/search")!
+        var comps = URLComponents(string: searchBase + "/search")!
         var q = [URLQueryItem(name: "api_key", value: key), URLQueryItem(name: "text", value: text),
                  URLQueryItem(name: "size", value: "10")]
         if let n = near {
@@ -56,6 +58,7 @@ enum ORSClient {
         }
         comps.queryItems = q
         var req = URLRequest(url: comps.url!)
+        req.setValue(key, forHTTPHeaderField: "Authorization")
         req.setValue(Config.userAgent, forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
         try check(resp, data)
@@ -75,7 +78,7 @@ enum ORSClient {
     static func route(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D) async throws -> Route {
         let key = Config.orsKey
         guard !key.isEmpty else { throw ORSError.noKey }
-        var req = URLRequest(url: URL(string: base + "/v2/directions/driving-car/geojson")!)
+        var req = URLRequest(url: URL(string: routeBase + "/v2/directions/driving-car/geojson")!)
         req.httpMethod = "POST"
         req.setValue(key, forHTTPHeaderField: "Authorization")
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
