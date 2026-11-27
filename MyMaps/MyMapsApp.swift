@@ -4,6 +4,7 @@ import SwiftUI
 struct MyMapsApp: App {
     @StateObject private var link: BoardLink
     @StateObject private var nav: Navigator
+    @Environment(\.scenePhase) private var phase
 
     init() {
         let l = BoardLink()
@@ -17,6 +18,7 @@ struct MyMapsApp: App {
                 .environmentObject(link)
                 .environmentObject(nav)
                 .preferredColorScheme(.dark)
+                .onChange(of: phase) { p in nav.setActive(p == .active) }   // map on the dash while MyMaps is open
         }
     }
 }

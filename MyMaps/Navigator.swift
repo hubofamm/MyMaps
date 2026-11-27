@@ -1,6 +1,7 @@
 import Foundation
 import CoreLocation
 import Combine
+import CallKit
 
 /// Plans the route (OpenRouteService), follows your GPS, and feeds the dash:
 /// turn text for the banner, your position, the route and the map around you.
@@ -19,6 +20,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var arrowCode = 0
     @Published var route: Route?
     @Published var here: CLLocationCoordinate2D?
+    @Published var browsing = false          // map on the dash before a ride (app open, not navigating)
+    @Published var mapInfo = ""
 
     let link: BoardLink
     private let streamer: MapStreamer
@@ -36,6 +39,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var arrivedAt: Date?
     private var routing = false
 
+    private var appActive = true
+    private var browseHeading = 0.0
+    private let calls = CXCallObserver()
+
     // demo ride
     private var demoTimer: Timer?
     private var demoDist = 0.0
@@ -52,10 +59,57 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         lm.startUpdatingLocation()
         streamer.onStatus = { [weak self] s in self?.mapStatus = s }
         link.onReady = { [weak self] in
-            guard let self = self, self.navigating else { return }
-            self.streamer.resendAll()
-            self.lastSentCode = -1
+            guard let self = self else { return }
+            if self.navigating { self.streamer.resendAll(); self.lastSentCode = -1 }
+            else if self.browsing { self.streamer.resendAll(); if let l = self.lastLocation { self.browseStep(l, force: true) } }
+            else { self.updateBrowse() }
         }
+        link.onView = { [weak self] v in
+            guard let self = self else { return }
+            if let v = v { self.streamer.setView(XY(x: v.0, y: v.1), radius: v.2) } else { self.streamer.setView(nil, radius: 0) }
+        }
+        calls.setDelegate(self, queue: .main)
+    }
+
+    // MARK: map before a ride
+
+    /// The app came to the front or went away.
+    func setActive(_ active: Bool) {
+        appActive = active
+        updateBrowse()
+    }
+
+    private func updateBrowse() {
+        let want = appActive && !navigating && link.connected && link.mapSupported
+        if want && !browsing {
+            browsing = true
+            streamer.end()                               // fresh start on the dash
+            if let l = lastLocation { browseStep(l, force: true) }
+        } else if !want && browsing {
+            browsing = false
+            if !navigating { streamer.end() }
+        }
+    }
+
+    private func browseStep(_ l: CLLocation, force: Bool = false) {
+        guard browsing, !navigating else { return }
+        if !force && Date().timeIntervalSince(lastSend) < 0.8 { return }
+        lastSend = Date()
+        if streamer.frame == nil || streamer.needsNewOrigin(streamer.frame!.xy(l.coordinate)) {
+            streamer.begin(origin: l.coordinate)
+            streamer.clearRoute()
+        }
+        guard let f = streamer.frame else { return }
+        if l.speed > 2 && l.course >= 0 { browseHeading = l.course }
+        let me = f.xy(l.coordinate)
+        streamer.sendPosition(me, heading: browseHeading, speed: max(0, l.speed), fullSegment: 0)
+        streamer.update(at: me)
+        refreshInfo()
+    }
+
+    private func refreshInfo() {
+        mapInfo = "Map: \(streamer.downloads) downloads, \(streamer.tilesSent) tiles on dash, \(link.queued) waiting" +
+                  (streamer.failures > 0 ? ", \(streamer.failures) failed" : "")
     }
 
     // MARK: search
@@ -84,6 +138,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         if demo == false && lastLocation == nil { message = "Waiting for GPS..."; }
         destination = place
         self.demo = demo
+        browsing = false
         navigating = true
         results = []; selected = nil
         arrivedAt = nil; lastSentCode = -1; seg = 0; offCount = 0
@@ -105,8 +160,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         route = nil; destination = nil
         instruction = ""; distanceText = ""; etaText = ""; remainingText = ""; message = ""; mapStatus = ""
         lm.allowsBackgroundLocationUpdates = false
-        streamer.end()
         link.sendNavText("X")
+        if appActive && link.connected {                 // app open: keep the map on the dash, without the route
+            streamer.clearRoute()
+            browsing = true
+            if let l = lastLocation { browseStep(l, force: true) }
+        } else { streamer.end() }
     }
 
     @MainActor private func planRoute(from: CLLocationCoordinate2D?, first: Bool) async {
@@ -125,7 +184,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             let r = try await ORSClient.route(from: start, to: dest.coordinate)
             routing = false
             guard navigating else { return }
-            if first || streamer.frame == nil { streamer.begin(origin: start) }
+            if streamer.frame == nil || streamer.needsNewOrigin(streamer.frame!.xy(start)) { streamer.begin(origin: start) }
             useRoute(r)
             message = ""
             if demo && first { startDemo() }
@@ -189,7 +248,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let l = locs.last, l.horizontalAccuracy >= 0 else { return }
         lastLocation = l
         if !demo { here = l.coordinate }
-        if navigating && !demo { follow(l) }
+        if navigating && !demo { follow(l) } else if browsing { browseStep(l) }
     }
 
     func locationManager(_ m: CLLocationManager, didFailWithError error: Error) { }
@@ -279,6 +338,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
                          eta: etaStr, remainingM: Int(remaining), remainingMin: minutes)
             streamer.sendPosition(me, heading: heading, speed: max(0, l.speed), fullSegment: seg)
             streamer.update(at: me)
+            refreshInfo()
         }
 
         // arrived: stop 20 s later
@@ -312,5 +372,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         link.sendNav(code: c, meters: 250, instruction: "Test: \(Navigator.arrowNames[c])", street: "Test Road",
                      eta: "10:58", remainingM: 12400, remainingMin: 16)
         message = "Test sent: \(Navigator.arrowNames[c]). Tap again for the next arrow."
+    }
+}
+
+// A call ended on the iPhone: close the call on the dash too.
+extension Navigator: CXCallObserverDelegate {
+    func callObserver(_ o: CXCallObserver, callChanged call: CXCall) {
+        if call.hasEnded { link.sendMap(Data([0x07]), bulk: false) }
     }
 }

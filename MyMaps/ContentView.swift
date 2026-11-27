@@ -12,6 +12,11 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 14) {
                 statusRow
                 if nav.navigating { ridingView } else { searchView }
+                if nav.browsing {
+                    Text("Map is on the dash. Drag or pinch it there to look around.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if !nav.mapInfo.isEmpty { Text(nav.mapInfo).font(.caption2).foregroundStyle(.secondary) }
+                }
                 if !nav.message.isEmpty {
                     Text(nav.message).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -58,10 +63,8 @@ struct ContentView: View {
                 if !nav.etaText.isEmpty {
                     Text("Arrive \(nav.etaText)  ·  \(nav.remainingText)").foregroundStyle(.secondary)
                 }
-                if !nav.mapStatus.isEmpty || link.queued > 0 {
-                    Text(link.queued > 0 ? "Sending map to the dash (\(link.queued))" : nav.mapStatus)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                if !nav.mapStatus.isEmpty { Text(nav.mapStatus).font(.caption).foregroundStyle(.secondary) }
+                if !nav.mapInfo.isEmpty { Text(nav.mapInfo).font(.caption2).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()

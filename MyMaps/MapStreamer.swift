@@ -2,20 +2,19 @@ import Foundation
 import CoreLocation
 
 /// Keeps the dash supplied with map data around you:
-/// downloads OpenStreetMap chunks, cuts them into 400 m tiles and sends them as binary packets.
+/// downloads OpenFreeMap vector tiles (OpenStreetMap data), cuts them into 400 m tiles and sends them as binary packets.
 /// Packet layout matches "Live map" in BikeDash.ino.
 final class MapStreamer {
     static let tileM = 400.0
-    static let chunkTiles = 4                       // one download = 4 x 4 tiles = 1.6 km square
     static let sendRadius = 1000.0                  // tiles within this distance are kept on the dash
     static let maxCoord = 30_000.0                  // beyond this from the origin, start a new origin
 
     private let link: BoardLink
     private(set) var frame: LocalFrame?
-    private var chunks: [String: [MapFeature]] = [:]
-    private var loading: Set<String> = []
-    private var failedAt: [String: Date] = [:]
-    private var sentTiles: Set<String> = []
+    struct TileKey: Hashable { let x: Int, y: Int }
+    private var sentTiles: Set<TileKey> = []
+    private var lastMe: XY?
+    var tilesSent: Int { sentTiles.count }
     var onStatus: ((String) -> Void)?
 
     // route as sent to the dash (simplified), with a map from full-route segment to dash segment
@@ -29,13 +28,13 @@ final class MapStreamer {
 
     func begin(origin: CLLocationCoordinate2D) {
         frame = LocalFrame(origin: origin)
-        chunks = [:]; loading = []; failedAt = [:]; sentTiles = []
+        vt = [:]; fetching = []; vtFailed = [:]; sentTiles = []; interest = nil; lastMe = nil
         link.sendMap(Data([0x01]), bulk: false)        // CLEAR
     }
 
     func end() {
         link.sendMap(Data([0x06]), bulk: false)        // END: dash goes back to its normal screen
-        frame = nil
+        frame = nil; interest = nil; lastMe = nil
         routeXY = []; dashRoute = []; dashIndexOf = []
         sentTiles = []
     }
@@ -66,6 +65,13 @@ final class MapStreamer {
         sendRoutePackets()
     }
 
+    /// No route (browsing the map before a ride).
+    func clearRoute() {
+        routeXY = []; dashRoute = []; dashIndexOf = []
+        var d = Data([0x03]); d.u16(0); d.u16(0)
+        link.sendMap(d, bulk: false)
+    }
+
     private func sendRoutePackets() {
         guard dashRoute.count >= 2 else { return }
         let per = max(4, (link.maxPacket - 5) / 4)
@@ -83,6 +89,7 @@ final class MapStreamer {
 
     /// Send where you are. `fullSegment` = index of the route segment you are on (full route).
     func sendPosition(_ p: XY, heading: Double, speed: Double, fullSegment: Int) {
+        lastMe = p
         var d = Data([0x04])
         d.i32(Int((p.x * 100).rounded())); d.i32(Int((p.y * 100).rounded()))
         var h = heading.truncatingRemainder(dividingBy: 360); if h < 0 { h += 360 }
@@ -98,70 +105,107 @@ final class MapStreamer {
 
     // MARK: tiles
 
-    /// Call with every position: sends the tiles near you that the dash does not have yet,
-    /// downloading OpenStreetMap chunks when needed.
-    func update(at p: XY) {
-        guard let f = frame else { return }
-        let r = Self.sendRadius, T = Self.tileM
-        // forget tiles far behind, so they are sent again if you come back (the dash may have dropped them)
-        sentTiles = sentTiles.filter { key in
-            let c = key.split(separator: ",").compactMap { Int($0) }
-            guard c.count == 2 else { return false }
-            return hypot((Double(c[0]) + 0.5) * T - p.x, (Double(c[1]) + 0.5) * T - p.y) < r + 900
+    /// Where the dash is looking: you (following), or the place you dragged the map to.
+    private var interest: XY?
+    private var interestRadius = MapStreamer.sendRadius
+
+    /// The dash is looking around (dragged / pinched): stream that area. nil = follow you again.
+    func setView(_ p: XY?, radius: Double) {
+        interest = p
+        interestRadius = min(1300, max(Self.sendRadius, radius))
+        if let p = p { update(at: p, isView: true) }
+    }
+
+    // a copy of what the dash holds: it keeps 48 tiles and replaces the one farthest from where it looks
+    private static let dashSlots = 44                // a little below 48, so we never think it has more than it does
+    private func remember(_ key: TileKey, around p: XY) {
+        sentTiles.insert(key)
+        while sentTiles.count > Self.dashSlots {
+            let far = sentTiles.max { a, b in tileDist(a, p) < tileDist(b, p) }!
+            sentTiles.remove(far)
         }
-        var want: [(Double, Int, Int)] = []
+    }
+    private func tileDist(_ k: TileKey, _ p: XY) -> Double {
+        hypot((Double(k.x) + 0.5) * Self.tileM - p.x, (Double(k.y) + 0.5) * Self.tileM - p.y)
+    }
+
+    /// Call with every position (and when the dash looks somewhere else): sends the 400 m tiles
+    /// near that place that the dash does not have yet, downloading map tiles when needed.
+    func update(at me: XY, isView: Bool = false) {
+        guard let f = frame else { return }
+        if !isView && interest != nil { if let v = interest { update(at: v, isView: true) }; return }
+        let p = me
+        let r = isView ? interestRadius : Self.sendRadius, T = Self.tileM
+        var want: [(Double, TileKey)] = []
         let tx0 = Int(floor((p.x - r) / T)), tx1 = Int(floor((p.x + r) / T))
         let ty0 = Int(floor((p.y - r) / T)), ty1 = Int(floor((p.y + r) / T))
         for tx in tx0...tx1 {
             for ty in ty0...ty1 {
-                if sentTiles.contains("\(tx),\(ty)") { continue }
-                let d = hypot((Double(tx) + 0.5) * T - p.x, (Double(ty) + 0.5) * T - p.y)
-                if d < r + T * 0.71 { want.append((d, tx, ty)) }
+                let k = TileKey(x: tx, y: ty)
+                if sentTiles.contains(k) { continue }
+                let d = tileDist(k, p)
+                if d < r + T * 0.71 { want.append((d, k)) }
             }
         }
         want.sort { $0.0 < $1.0 }
-        for (_, tx, ty) in want {
-            let cx = Int(floor(Double(tx) / Double(Self.chunkTiles))), cy = Int(floor(Double(ty) / Double(Self.chunkTiles)))
-            let ck = "\(cx),\(cy)"
-            if let feats = chunks[ck] {
-                sendTile(tx, ty, feats)
-                sentTiles.insert("\(tx),\(ty)")
+        var budget = Self.dashSlots
+        for (_, k) in want {
+            if link.queued > 60 { break }              // the Bluetooth queue is full enough: next time
+            if budget == 0 { break }
+            // the 400 m tile can touch up to four downloaded map tiles: all of them are needed
+            let ids = sourceTiles(k, f)
+            let missing = ids.filter { vt[$0] == nil }
+            if missing.isEmpty {
+                sendTile(k.x, k.y, ids.flatMap { vt[$0]! })
+                remember(k, around: p)
+                budget -= 1
             } else {
-                fetchChunk(cx, cy, key: ck, frame: f)
+                for id in missing { fetch(id, frame: f) }
             }
         }
-        // keep memory small: drop downloads far away
-        if chunks.count > 30 {
-            let C = T * Double(Self.chunkTiles)
-            chunks = chunks.filter { k, _ in
-                let c = k.split(separator: ",").compactMap { Int($0) }
-                guard c.count == 2 else { return false }
-                return hypot((Double(c[0]) + 0.5) * C - p.x, (Double(c[1]) + 0.5) * C - p.y) < 5000
-            }
+        // keep memory small: forget downloads far away
+        if vt.count > 12 {
+            let here = f.coord(p)
+            let c = VectorTiles.tileFor(here)
+            vt = vt.filter { id, _ in abs(id.x - c.x) <= 2 && abs(id.y - c.y) <= 2 }
         }
     }
 
-    private func fetchChunk(_ cx: Int, _ cy: Int, key: String, frame f: LocalFrame) {
-        if loading.contains(key) { return }
-        if let t = failedAt[key], Date().timeIntervalSince(t) < 20 { return }    // retry a failed square after 20 s
-        loading.insert(key)
-        let C = Self.tileM * Double(Self.chunkTiles), m = 30.0
-        let sw = f.coord(XY(x: Double(cx) * C - m, y: Double(cy) * C - m))
-        let ne = f.coord(XY(x: Double(cx + 1) * C + m, y: Double(cy + 1) * C + m))
+    private func sourceTiles(_ k: TileKey, _ f: LocalFrame) -> [VectorTiles.TileID] {
+        let T = Self.tileM
+        var s = Set<VectorTiles.TileID>()
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            s.insert(VectorTiles.tileFor(f.coord(XY(x: (Double(k.x) + dx) * T, y: (Double(k.y) + dy) * T))))
+        }
+        return Array(s)
+    }
+
+    private var vt: [VectorTiles.TileID: [MapFeature]] = [:]
+    private var fetching: Set<VectorTiles.TileID> = []
+    private var vtFailed: [VectorTiles.TileID: Date] = [:]
+    private(set) var downloads = 0, failures = 0
+
+    private func fetch(_ id: VectorTiles.TileID, frame f: LocalFrame) {
+        if fetching.contains(id) || fetching.count >= 2 { return }      // at most two downloads at once
+        if let t = vtFailed[id], Date().timeIntervalSince(t) < 8 { return }
+        fetching.insert(id)
         onStatus?("Loading map...")
         Task {
             do {
-                let feats = try await OSMLoader.load(south: sw.latitude, west: sw.longitude, north: ne.latitude, east: ne.longitude, frame: f)
+                let feats = try await VectorTiles.load(id, frame: f)
                 await MainActor.run {
-                    self.loading.remove(key)
+                    self.fetching.remove(id)
                     guard let cur = self.frame, cur.origin.latitude == f.origin.latitude, cur.origin.longitude == f.origin.longitude else { return }
-                    self.chunks[key] = feats
+                    self.vt[id] = feats
+                    self.downloads += 1
                     self.onStatus?("")
+                    if let p = self.interest ?? self.lastMe { self.update(at: p, isView: self.interest != nil) }   // send what this unlocked
                 }
             } catch {
                 await MainActor.run {
-                    self.loading.remove(key)
-                    self.failedAt[key] = Date()
+                    self.fetching.remove(id)
+                    self.vtFailed[id] = Date()
+                    self.failures += 1
                     self.onStatus?("Map data: \(error.localizedDescription)")
                 }
             }
@@ -182,19 +226,28 @@ final class MapStreamer {
             if poly.count >= 3 && poly.count <= 40 { lines.append((f.kind, poly)) }
         }
         for k in 0...2 {
-            for f in feats where f.kind == k {
-                for piece in Geo.clipLine(f.pts, box) {
-                    lines.append((k, piece))
-                    if !f.name.isEmpty && !named.contains(f.name) {
-                        var len = 0.0
-                        for i in 0..<(piece.count - 1) { len += piece[i].dist(piece[i + 1]) }
-                        if len > 90 {
-                            named.insert(f.name)
-                            labels.append((f.name, midpoint(piece, len), k))
-                        }
-                    }
-                }
+            for f in feats where f.kind == k && !f.labelOnly {
+                for piece in Geo.clipLine(f.pts, box) { lines.append((k, piece)) }
             }
+        }
+        // street names come from their own lines: one per street, where it has room
+        for f in feats where f.labelOnly && !f.name.isEmpty && !named.contains(f.name) {
+            for piece in Geo.clipLine(f.pts, box) {
+                var len = 0.0
+                for i in 0..<(piece.count - 1) { len += piece[i].dist(piece[i + 1]) }
+                if len > 90 { named.insert(f.name); labels.append((f.name, midpoint(piece, len), f.kind)); break }
+            }
+        }
+        // the dash holds up to 3000 points / 600 lines per tile: simplify a busy tile until it fits
+        var eps = 1.5
+        func pointCount() -> Int { var n = 0; for l in lines { n += l.1.count }; return n }
+        while (pointCount() > 2700 || lines.count > 560) && eps < 40 {
+            lines = lines.compactMap { (l: (Int, [XY])) -> (Int, [XY])? in
+                let s = l.0 >= 3 ? l.1 : Geo.simplify(l.1, eps: eps)
+                return s.count >= 2 ? (l.0, s) : nil
+            }
+            if lines.count > 560 { lines.removeAll { $0.0 == 0 && $0.1.count == 2 && $0.1[0].dist($0.1[1]) < eps * 8 } }
+            eps *= 1.6
         }
         // pack: header 6 bytes, then lines of (kind, n, n points); a line longer than 40 points is split
         let limit = min(180, link.maxPacket)
