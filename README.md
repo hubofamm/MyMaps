@@ -4,7 +4,9 @@ Your own navigation app for the bike dash, built on OpenStreetMap:
 search a place, ride, and the dash shows a live moving map with the route, plus the turn banner.
 
 - Search and routes: openrouteservice.org (your free key)
-- Map around you: OpenStreetMap (Overpass API), sent to the dash in 400 m squares
+- Map around you: OpenFreeMap vector tiles (OpenStreetMap data, free, no key), sent to the dash in 400 m squares
+- Map on the dash while MyMaps is open (before a ride too); drag/pinch it on the dash and MyMaps sends that area
+- Closes the call pill on the dash when a call ends on the iPhone
 - Works with the phone locked
 - **Demo ride**: pick a place and press *Demo ride* to watch the dash follow the route at home, no riding needed
 - **Test**: sends each turn arrow to the dash once
