@@ -28,6 +28,7 @@ final class MapStreamer {
 
     func begin(origin: CLLocationCoordinate2D) {
         frame = LocalFrame(origin: origin)
+        lastPos = nil
         vt = [:]; fetching = []; vtFailed = [:]; sentTiles = []; interest = nil; lastMe = nil
         link.sendMap(Data([0x01]), bulk: false)        // CLEAR
     }
@@ -99,8 +100,28 @@ final class MapStreamer {
     // MARK: position
 
     /// Send where you are. `fullSegment` = index of the route segment you are on (full route).
+    private var lastPos: (p: XY, heading: Double, speed: Double, seg: Int, at: Date)?
+    private var lastPosSent = Date.distantPast
+
+    /// No new GPS position for a while (standing still, tunnel): send where you should be now,
+    /// so the dash keeps the map (it falls back to the lean screen after 6 s of silence).
+    func keepAlive() {
+        guard frame != nil, let l = lastPos, Date().timeIntervalSince(lastPosSent) > 1.8 else { return }
+        let age = Date().timeIntervalSince(l.at)
+        let moving = age < 5 && l.speed > 0.5
+        let d = moving ? l.speed * age : 0
+        let h = l.heading * .pi / 180
+        let p = XY(x: l.p.x + sin(h) * d, y: l.p.y + cos(h) * d)
+        writePosition(p, heading: l.heading, speed: moving ? l.speed : 0, fullSegment: l.seg)
+    }
+
     func sendPosition(_ p: XY, heading: Double, speed: Double, fullSegment: Int) {
-        lastMe = p
+        lastPos = (p, heading, speed, fullSegment, Date())
+        writePosition(p, heading: heading, speed: speed, fullSegment: fullSegment)
+    }
+
+    private func writePosition(_ p: XY, heading: Double, speed: Double, fullSegment: Int) {
+        lastMe = p; lastPosSent = Date()
         var d = Data([0x04])
         d.i32(Int((p.x * 100).rounded())); d.i32(Int((p.y * 100).rounded()))
         var h = heading.truncatingRemainder(dividingBy: 360); if h < 0 { h += 360 }

@@ -7,9 +7,11 @@ struct MyMapsApp: App {
     @Environment(\.scenePhase) private var phase
 
     init() {
+        // made right away (also when iOS wakes MyMaps in the background for the dash, e.g. to check a call)
         let l = BoardLink()
+        let n = Navigator(link: l)
         _link = StateObject(wrappedValue: l)
-        _nav = StateObject(wrappedValue: Navigator(link: l))
+        _nav = StateObject(wrappedValue: n)
     }
 
     var body: some Scene {

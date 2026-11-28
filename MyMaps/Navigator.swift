@@ -44,6 +44,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var appActive = true
     private var browseHeading = 0.0
     private let calls = CXCallObserver()
+    private var keepAliveTimer: Timer?
 
     // demo ride
     private var demoTimer: Timer?
@@ -59,6 +60,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         lm.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         lm.activityType = .automotiveNavigation
         lm.distanceFilter = kCLDistanceFilterNone
+        lm.pausesLocationUpdatesAutomatically = false
         lm.requestWhenInUseAuthorization()
         lm.startUpdatingLocation()
         streamer.onStatus = { [weak self] s in self?.mapStatus = s }
@@ -73,6 +75,14 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             if let v = v { self.streamer.setView(XY(x: v.0, y: v.1), radius: v.2) } else { self.streamer.setView(nil, radius: 0) }
         }
         calls.setDelegate(self, queue: .main)
+        link.onCallCheck = { [weak self] in
+            guard let self = self else { return }
+            if !self.calls.calls.contains(where: { !$0.hasEnded }) { self.link.sendMap(Data([0x07]), bulk: false) }
+        }
+        keepAliveTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.navigating || self.browsing else { return }
+            self.streamer.keepAlive()
+        }
     }
 
     // MARK: map before a ride
@@ -418,7 +428,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         arrowCode = c
         link.sendNav(code: c, meters: 250, instruction: "Test: \(Navigator.arrowNames[c])", street: "Test Road",
                      eta: "10:58", remainingM: 12400, remainingMin: 16)
-        message = "Test sent: \(Navigator.arrowNames[c]). Tap again for the next arrow."
+        message = (browsing || navigating)
+            ? "Test sent: \(Navigator.arrowNames[c]). Tap again for the next arrow."
+            : "Test sent, but the map is not on the dash yet (needs location and the dash connected)."
     }
 }
 

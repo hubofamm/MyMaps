@@ -18,6 +18,8 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
     /// The dash map was dragged / zoomed: (x, y, radius) in metres of the map frame; nil = following you again.
     var onView: (((Double, Double, Double)?) -> Void)?
     var packetsSent = 0
+    /// The dash asks during a call whether the call is still going (MyMaps is woken up for this).
+    var onCallCheck: (() -> Void)?
 
     private var central: CBCentralManager!
     private var board: CBPeripheral?
@@ -173,6 +175,7 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
             let n = t.dropFirst(2).split(separator: ",").compactMap { Double($0) }
             if n.count == 3 { onView?((n[0], n[1], n[2])) }
         } else if t.hasPrefix("F") { onView?(nil) }
+        else if t.hasPrefix("C?") { onCallCheck?() }
     }
 
     /// Clear map packets still waiting (a new map area or a restart).
