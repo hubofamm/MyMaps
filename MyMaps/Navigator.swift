@@ -22,6 +22,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var here: CLLocationCoordinate2D?
     @Published var browsing = false          // map on the dash before a ride (app open, not navigating)
     @Published var mapInfo = ""
+    @Published var preview: Route?           // route to the selected place, before pressing Ride
+    private var previewFor: UUID?
 
     let link: BoardLink
     private let streamer: MapStreamer
@@ -46,6 +48,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     // demo ride
     private var demoTimer: Timer?
     private var demoDist = 0.0
+    private var demoSpeed = 0.0
+    private var lastTiles = Date.distantPast
 
     init(link: BoardLink) {
         self.link = link
@@ -118,7 +122,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         let q = text.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
         message = "Searching..."
-        selected = nil
+        select(nil)
         let near = lastLocation?.coordinate
         Task { @MainActor in
             do {
@@ -128,6 +132,25 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             } catch {
                 self.results = []
                 self.message = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: choosing a place: route preview on the phone and on the dash
+
+    func select(_ p: Place?) {
+        selected = p
+        preview = nil; previewFor = p?.id
+        if browsing { streamer.clearRoute() }
+        guard let p = p, let from = lastLocation?.coordinate else { return }
+        Task { @MainActor in
+            do {
+                let r = try await ORSClient.route(from: from, to: p.coordinate)
+                guard self.previewFor == p.id, !self.navigating else { return }
+                self.preview = r
+                if self.browsing, self.streamer.frame != nil { self.streamer.setRoute(r.coords) }
+            } catch {
+                if self.previewFor == p.id { self.message = error.localizedDescription }
             }
         }
     }
@@ -151,7 +174,14 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         lm.startUpdatingLocation()
         let from = lastLocation?.coordinate
-        Task { @MainActor in await self.planRoute(from: from, first: true) }
+        if let r = preview, previewFor == place.id, let s = r.coords.first, let l = lastLocation,
+           l.distance(from: CLLocation(latitude: s.latitude, longitude: s.longitude)) < 150 {
+            preview = nil                                   // already planned: no second request
+            Task { @MainActor in self.startWith(r, from: s) }
+        } else {
+            preview = nil
+            Task { @MainActor in await self.planRoute(from: from, first: true) }
+        }
     }
 
     func stop() {
@@ -166,6 +196,15 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
             browsing = true
             if let l = lastLocation { browseStep(l, force: true) }
         } else { streamer.end() }
+    }
+
+    @MainActor private func startWith(_ r: Route, from start: CLLocationCoordinate2D) {
+        guard navigating else { return }
+        if streamer.frame == nil || streamer.needsNewOrigin(streamer.frame!.xy(start)) { streamer.begin(origin: start) }
+        useRoute(r)
+        message = ""
+        if demo { startDemo() }
+        if let l = lastLocation, !demo { follow(l) }
     }
 
     @MainActor private func planRoute(from: CLLocationCoordinate2D?, first: Bool) async {
@@ -196,32 +235,36 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
-    private func useRoute(_ r: Route) {
+    /// `from` = route segment you are on (kept when only the map origin moves)
+    private func useRoute(_ r: Route, from: Int = 0) {
         route = r
         guard let f = streamer.frame else { return }
         routeXY = r.coords.map { f.xy($0) }
         cum = [0]
         for i in 1..<routeXY.count { cum.append(cum[i - 1] + routeXY[i - 1].dist(routeXY[i])) }
-        seg = 0; offCount = 0; lastSentCode = -1
-        streamer.setRoute(r.coords)
+        seg = min(from, max(0, routeXY.count - 2)); offCount = 0; lastSentCode = -1
+        streamer.setRoute(r.coords, from: seg)
     }
 
     // MARK: demo ride (to test the dash at home)
 
     private func startDemo() {
-        demoDist = 0
+        demoDist = 0; demoSpeed = 0
         demoTimer?.invalidate()
-        demoTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        demoTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             self?.demoStep()
         }
     }
 
     private func demoStep() {
         guard navigating, demo, let r = route, let f = streamer.frame, routeXY.count >= 2 else { return }
-        // ~35 km/h, slower close to turns
-        var speed = 9.7
-        if let next = nextManeuverStart() { let d = cum[next] - demoDist; if d < 80 { speed = max(4.5, 4.5 + d * 0.06) } }
-        demoDist = min(demoDist + speed, cum.last ?? 0)
+        // ~60 km/h on the straights, slowing to ~20 km/h for turns; speeds up and brakes smoothly
+        var target = 16.7
+        if let next = nextManeuverStart() { let d = cum[next] - demoDist; if d >= 0 && d < 150 { target = min(target, 5.5 + d * 0.075) } }
+        let dt = 0.1
+        demoSpeed += max(-3.0 * dt, min(2.5 * dt, target - demoSpeed))
+        let speed = demoSpeed
+        demoDist = min(demoDist + speed * dt, cum.last ?? 0)
         var i = 0
         while i + 1 < cum.count && cum[i + 1] < demoDist { i += 1 }
         let a = routeXY[i], b = routeXY[min(i + 1, routeXY.count - 1)]
@@ -275,7 +318,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         // far from the origin: start a new one (the dash uses 16-bit metres)
         if streamer.needsNewOrigin(me) {
             streamer.begin(origin: l.coordinate)
-            useRoute(r)
+            useRoute(r, from: seg)                         // the next 30 km of the route, from where you are
             return
         }
 
@@ -332,11 +375,15 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
         let roadBearing = Geo.bearing(routeXY[seg], routeXY[seg + 1])
         let heading = (l.speed > 2 && l.course >= 0) ? l.course : roadBearing
 
-        if Date().timeIntervalSince(lastSend) >= 0.8 || code != lastSentCode {
+        // position: every update (GPS 1x a second, demo 10x), so the dash never has to guess for long
+        streamer.sendPosition(me, heading: heading, speed: max(0, l.speed), fullSegment: seg)
+        if Date().timeIntervalSince(lastSend) >= 0.9 || code != lastSentCode {
             lastSend = Date(); lastSentCode = code
             link.sendNav(code: code, meters: Int(toTurn), instruction: ins, street: street,
                          eta: etaStr, remainingM: Int(remaining), remainingMin: minutes)
-            streamer.sendPosition(me, heading: heading, speed: max(0, l.speed), fullSegment: seg)
+        }
+        if Date().timeIntervalSince(lastTiles) >= 1.0 {
+            lastTiles = Date()
             streamer.update(at: me)
             refreshInfo()
         }

@@ -106,7 +106,7 @@ enum VectorTiles {
             default: r.skip(w)
             }
         }
-        let wanted = ["transportation", "transportation_name", "water", "park", "landcover"]
+        let wanted = ["transportation", "transportation_name", "water", "park"]   // no landcover: its big woods/grass hid the streets
         guard wanted.contains(name) else { return }
         let box = Geo.Box(x0: 0, y0: 0, x1: extent, y1: extent)   // only this tile's own part (tiles overlap a little)
         for fb in feats {

@@ -49,12 +49,23 @@ final class MapStreamer {
 
     // MARK: route
 
-    func setRoute(_ coords: [CLLocationCoordinate2D]) {
-        guard let f = frame else { return }
+    /// Send the route. The dash stores metres in 16 bits (+-32 km), so only the part of the route
+    /// around `from` (full-route index) that fits is sent; the rest follows when the origin moves.
+    func setRoute(_ coords: [CLLocationCoordinate2D], from: Int = 0) {
+        guard let f = frame, coords.count >= 2 else { return }
         routeXY = coords.map { f.xy($0) }
+        let lim = 32_000.0
+        func fits(_ p: XY) -> Bool { abs(p.x) < lim && abs(p.y) < lim }
+        var a = max(0, min(from, routeXY.count - 1))
+        while a > 0 && fits(routeXY[a - 1]) { a -= 1 }
+        var b = a
+        while b + 1 < routeXY.count && fits(routeXY[b + 1]) { b += 1 }
+        if b == a { b = min(a + 1, routeXY.count - 1); a = max(0, b - 1) }
+        let part = Array(routeXY[a...b])
         var eps = 2.0
-        var keep = Geo.simplifyIndices(routeXY, eps: eps)
-        while keep.count > 5900 { eps *= 1.6; keep = Geo.simplifyIndices(routeXY, eps: eps) }
+        var keepRel = Geo.simplifyIndices(part, eps: eps)
+        while keepRel.count > 5900 { eps *= 1.6; keepRel = Geo.simplifyIndices(part, eps: eps) }
+        let keep = keepRel.map { $0 + a }
         dashRoute = keep.map { routeXY[$0] }
         dashIndexOf = [Int](repeating: 0, count: max(1, routeXY.count))
         var k = 0

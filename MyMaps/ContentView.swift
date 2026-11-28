@@ -71,7 +71,7 @@ struct ContentView: View {
             .background(Color(.secondarySystemBackground))
             .clipShape(RoundedRectangle(cornerRadius: 16))
 
-            RouteMap(route: nav.route, here: nav.here)
+            RouteMap(route: nav.route, here: nav.here, dest: nav.destination?.coordinate)
                 .frame(maxWidth: .infinity)
                 .frame(height: 260)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -81,7 +81,7 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent).tint(.red)
 
-            Text(nav.demo ? "Demo ride: the dash follows the route at about 35 km/h, no GPS needed."
+            Text(nav.demo ? "Demo ride: the dash follows the route at up to 60 km/h, no GPS needed."
                           : "You can lock the phone. The dash keeps getting the map and directions.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -102,6 +102,13 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(p.name).font(.headline)
                     Text(p.detail).font(.caption).foregroundStyle(.secondary)
+                    if let r = nav.preview {
+                        Text("\(Navigator.distanceString(r.distance))  ·  \(Int((r.duration / 60).rounded())) min")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    RouteMap(route: nav.preview, here: nav.here, dest: p.coordinate)
+                        .frame(maxWidth: .infinity).frame(height: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     HStack {
                         Button { nav.start(to: p, demo: false) } label: { Text("Ride").frame(maxWidth: .infinity) }
                             .buttonStyle(.borderedProminent)
@@ -114,7 +121,7 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             List(nav.results) { item in
-                Button { nav.selected = item } label: {
+                Button { nav.select(item) } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.name).foregroundStyle(.primary)
                         Text(item.detail).font(.caption).foregroundStyle(.secondary)
@@ -130,6 +137,7 @@ struct ContentView: View {
 struct RouteMap: UIViewRepresentable {
     let route: Route?
     let here: CLLocationCoordinate2D?
+    var dest: CLLocationCoordinate2D? = nil
 
     func makeUIView(context: Context) -> MKMapView {
         let m = MKMapView()
@@ -141,6 +149,19 @@ struct RouteMap: UIViewRepresentable {
 
     func updateUIView(_ m: MKMapView, context: Context) {
         let c = context.coordinator
+        if route == nil && c.shownRouteCount != 0 { m.removeOverlays(m.overlays); c.shownRouteCount = 0; c.shownFirst = nil }
+        if let d = dest {                                  // destination pin (shown at once, before the route arrives)
+            if c.pin == nil { let a = MKPointAnnotation(); m.addAnnotation(a); c.pin = a }
+            if c.pin?.coordinate.latitude != d.latitude || c.pin?.coordinate.longitude != d.longitude {
+                c.pin?.coordinate = d
+                if route == nil {
+                    var pts = [d]; if let h = here { pts.append(h) }
+                    let rect = pts.map { MKMapRect(origin: MKMapPoint($0), size: MKMapSize(width: 1, height: 1)) }.reduce(MKMapRect.null) { $0.union($1) }
+                    m.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: 40, left: 40, bottom: 40, right: 40), animated: false)
+                    if pts.count == 1 { m.setRegion(MKCoordinateRegion(center: d, latitudinalMeters: 1500, longitudinalMeters: 1500), animated: false) }
+                }
+            }
+        }
         if let r = route, c.shownRouteCount != r.coords.count || c.shownFirst?.latitude != r.coords.first?.latitude {
             m.removeOverlays(m.overlays)
             let line = MKPolyline(coordinates: r.coords, count: r.coords.count)
@@ -160,6 +181,7 @@ struct RouteMap: UIViewRepresentable {
         var shownRouteCount = 0
         var shownFirst: CLLocationCoordinate2D?
         var dot: MKPointAnnotation?
+        var pin: MKPointAnnotation?
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             let r = MKPolylineRenderer(overlay: overlay)
             r.strokeColor = .systemOrange
