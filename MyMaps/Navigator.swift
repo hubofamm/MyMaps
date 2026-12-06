@@ -23,6 +23,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var browsing = false          // map on the dash before a ride (app open, not navigating)
     @Published var mapInfo = ""
     @Published var preview: Route?           // route to the selected place, before pressing Ride
+    @Published var recents: [Place] = Navigator.loadRecents()
     private var previewFor: UUID?
 
     let link: BoardLink
@@ -150,6 +151,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func select(_ p: Place?) {
         selected = p
+        if let p = p { remember(p) }
         preview = nil; previewFor = p?.id
         if browsing { streamer.clearRoute() }
         guard let p = p, let from = lastLocation?.coordinate else { return }
@@ -163,6 +165,25 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate {
                 if self.previewFor == p.id { self.message = error.localizedDescription }
             }
         }
+    }
+
+    func clearSearch() { results = []; message = ""; select(nil) }
+
+    // MARK: recent places (last 6, kept on the phone)
+
+    private static func loadRecents() -> [Place] {
+        let a = UserDefaults.standard.array(forKey: "recents") as? [[String: Any]] ?? []
+        return a.compactMap { d in
+            guard let n = d["n"] as? String, let lat = d["a"] as? Double, let lon = d["o"] as? Double else { return nil }
+            return Place(name: n, detail: d["d"] as? String ?? "", lat: lat, lon: lon)
+        }
+    }
+
+    private func remember(_ p: Place) {
+        recents.removeAll { $0.name == p.name && abs($0.lat - p.lat) < 1e-4 && abs($0.lon - p.lon) < 1e-4 }
+        recents.insert(p, at: 0)
+        if recents.count > 6 { recents.removeLast(recents.count - 6) }
+        UserDefaults.standard.set(recents.map { ["n": $0.name, "d": $0.detail, "a": $0.lat, "o": $0.lon] }, forKey: "recents")
     }
 
     // MARK: start / stop

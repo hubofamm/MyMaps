@@ -10,8 +10,11 @@ search a place, ride, and the dash shows a live moving map with the route, plus 
 - Works with the phone locked
 - **Demo ride**: pick a place and press *Demo ride* to watch the dash follow the route at home, no riding needed
 - **Test**: sends each turn arrow to the dash once
+- **Dash settings** in the app (gear): the same 8 settings as on the dash, kept in step both ways
+- **Offline maps**: download an area or the roads along a route; the dash map then works with no signal.
+  Each map deletes itself 3 days after download. Search and new routes still need internet.
 
-Needs the dash firmware with the live map (BikeDash_live_map_firmware).
+Dash settings in the app need the dash firmware from 6 Dec 2026 or newer (settings characteristic 6E5A0005).
 With older firmware you still get the turn card, just no map.
 
 ## 1. Put it on GitHub (no Mac needed)
@@ -39,10 +42,10 @@ Delete the old Bike Dash app, so only one app sends directions to the dash.
 ## 4. First start
 - Allow **Location** (choose *Allow While Using*, later *Change to Always Allow* when iOS asks) and **Bluetooth**.
 - The dot turns green when the dash is found (the dash must be paired with the iPhone, as for calls and music).
-- No key built in? Tap the gear and paste it there.
+- No key built in? Tap the gear and paste it under App > Routing key.
 
 ## Use
-Search > tap a result > **Ride** (or **Demo ride**). The first map squares take a few seconds to load.
+Search > tap a result > **Ride** (or **Demo**). The first map squares take a few seconds to load.
 Lock the phone and ride. Stop navigation with **Stop**; it also stops by itself 20 s after you arrive.
 
 Map data © OpenStreetMap contributors. Routing and search by openrouteservice.org.

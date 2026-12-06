@@ -7,11 +7,14 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
     static let navUUID     = CBUUID(string: "6E5A0002-B5A3-F393-E0A9-E50E24DCCA9E")
     static let mapUUID     = CBUUID(string: "6E5A0003-B5A3-F393-E0A9-E50E24DCCA9E")
     static let viewUUID    = CBUUID(string: "6E5A0004-B5A3-F393-E0A9-E50E24DCCA9E")   // dash -> phone: where the map is looking
+    static let setUUID     = CBUUID(string: "6E5A0005-B5A3-F393-E0A9-E50E24DCCA9E")   // dash settings, both ways
 
     @Published var status = "Looking for the dash..."
     @Published var connected = false
     @Published var mapSupported = false
     @Published var queued = 0
+    /// The dash's settings, kept in step both ways (nil = not read yet, or older dash firmware).
+    @Published var dash: DashSettings?
 
     /// Called after every (re)connection, so map data can be sent again.
     var onReady: (() -> Void)?
@@ -26,6 +29,7 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
     private var navChar: CBCharacteristic?
     private var mapChar: CBCharacteristic?
     private var viewChar: CBCharacteristic?
+    private var setChar: CBCharacteristic?
     private var bulkTimer: Timer?
     private var bulkBudget = 0
     private var lastNav: String?
@@ -87,7 +91,7 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) { lost() }
 
     private func lost() {
-        board = nil; navChar = nil; mapChar = nil; viewChar = nil
+        board = nil; navChar = nil; mapChar = nil; viewChar = nil; setChar = nil; dash = nil
         connected = false; mapSupported = false
         status = "Dash disconnected"
         scheduleRetry()
@@ -95,14 +99,16 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
         guard let s = p.services?.first(where: { $0.uuid == Self.serviceUUID }) else { status = "Dash firmware too old"; return }
-        p.discoverCharacteristics([Self.navUUID, Self.mapUUID, Self.viewUUID], for: s)
+        p.discoverCharacteristics([Self.navUUID, Self.mapUUID, Self.viewUUID, Self.setUUID], for: s)
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
         navChar = s.characteristics?.first(where: { $0.uuid == Self.navUUID })
         mapChar = s.characteristics?.first(where: { $0.uuid == Self.mapUUID })
         viewChar = s.characteristics?.first(where: { $0.uuid == Self.viewUUID })
+        setChar = s.characteristics?.first(where: { $0.uuid == Self.setUUID })
         if let v = viewChar { p.setNotifyValue(true, for: v) }
+        if let c = setChar { p.setNotifyValue(true, for: c); p.readValue(for: c) }
         guard navChar != nil else { return }
         connected = true
         mapSupported = mapChar != nil
@@ -170,7 +176,12 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
     func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) { pump() }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-        guard c.uuid == Self.viewUUID, let d = c.value, let t = String(data: d, encoding: .utf8) else { return }
+        guard let d = c.value, let t = String(data: d, encoding: .utf8) else { return }
+        if c.uuid == Self.setUUID {
+            if let st = DashSettings(line: t) { dash = st }
+            return
+        }
+        guard c.uuid == Self.viewUUID else { return }
         if t.hasPrefix("V,") {
             let n = t.dropFirst(2).split(separator: ",").compactMap { Double($0) }
             if n.count == 3 { onView?((n[0], n[1], n[2])) }
@@ -178,6 +189,44 @@ final class BoardLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBP
         else if t.hasPrefix("C?") { onCallCheck?() }
     }
 
+    // MARK: dash settings
+
+    var settingsSupported: Bool { setChar != nil }
+
+    /// Change settings on the dash (the dash answers with the new line, which updates `dash`).
+    func writeSettings(_ st: DashSettings) {
+        dash = st
+        guard let p = board, let c = setChar else { return }
+        p.writeValue(Data(st.line.utf8), for: c, type: .withResponse)
+    }
+
+    /// The dash forgets this iPhone (pair again from the iPhone Bluetooth settings afterwards).
+    func forgetOnDash() {
+        guard let p = board, let c = setChar else { return }
+        p.writeValue(Data("FORGET".utf8), for: c, type: .withResponse)
+    }
+
     /// Clear map packets still waiting (a new map area or a restart).
     func dropQueuedMap() { bulk = []; queued = 0 }
+}
+
+/// The 8 dash settings, as the line "S,theme,bright,night,banner,vol,h24,preview" on 6E5A0005.
+struct DashSettings: Equatable {
+    static let themes = ["Slate", "Phantom", "Sun", "Amber"]
+    var theme = 1          // 0 Slate, 1 Phantom, 2 Sun, 3 Amber
+    var brightness = 80    // 20...100 %
+    var night = 0          // 0 Auto, 1 On, 2 Off
+    var banner = 70        // map banner 20...100 %
+    var volume = 6         // ring volume 0...10
+    var h24 = true         // clock 24 h
+    var preview = true     // message text Show
+
+    init() {}
+    init?(line: String) {
+        guard line.hasPrefix("S,") else { return nil }
+        let v = line.dropFirst(2).split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard v.count >= 7 else { return nil }
+        theme = v[0]; brightness = v[1]; night = v[2]; banner = v[3]; volume = v[4]; h24 = v[5] != 0; preview = v[6] != 0
+    }
+    var line: String { "S,\(theme),\(brightness),\(night),\(banner),\(volume),\(h24 ? 1 : 0),\(preview ? 1 : 0)" }
 }

@@ -53,6 +53,17 @@ enum VectorTiles {
     }
 
     static func load(_ t: TileID, frame: LocalFrame) async throws -> [MapFeature] {
+        // an offline map has it: no download needed (works with no signal)
+        let data: Data
+        if let d = OfflineStore.tileData(t) { data = d }
+        else { guard let d = try await raw(t) else { return [] }; data = d }
+        var bytes = [UInt8](data)
+        if bytes.count > 2 && bytes[0] == 0x1F && bytes[1] == 0x8B { bytes = gunzip(bytes) ?? [] }
+        return decode(bytes, tile: t, frame: frame)
+    }
+
+    /// The tile as downloaded (nil = no map data there, e.g. open sea).
+    static func raw(_ t: TileID) async throws -> Data? {
         let tpl = await urlTemplate()
         let s = tpl.replacingOccurrences(of: "{z}", with: "\(zoom)")
             .replacingOccurrences(of: "{x}", with: "\(t.x)").replacingOccurrences(of: "{y}", with: "\(t.y)")
@@ -62,12 +73,10 @@ enum VectorTiles {
         req.setValue(Config.userAgent, forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
         if let h = resp as? HTTPURLResponse {
-            if h.statusCode == 404 || h.statusCode == 204 { return [] }       // empty sea / no data
+            if h.statusCode == 404 || h.statusCode == 204 { return nil }       // empty sea / no data
             if h.statusCode != 200 { template = nil; throw ORSError.http(h.statusCode, "map server busy") }
         }
-        var bytes = [UInt8](data)
-        if bytes.count > 2 && bytes[0] == 0x1F && bytes[1] == 0x8B { bytes = gunzip(bytes) ?? [] }
-        return decode(bytes, tile: t, frame: frame)
+        return data
     }
 
     // MARK: Mapbox Vector Tile decoding (OpenMapTiles layers)
